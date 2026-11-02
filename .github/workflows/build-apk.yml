@@ -1,0 +1,114 @@
+name: Build Elo Grinder APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r26d
+
+      # Engines only rebuild when this workflow file changes
+      - name: Cache engines
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/jniLibs/arm64-v8a
+          key: engines-${{ hashFiles('.github/workflows/build.yml') }}
+
+      - name: Build Stockfish (game review engine)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          export PATH="${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          git clone --depth 1 --branch sf_17 https://github.com/official-stockfish/Stockfish.git
+          cd Stockfish/src
+          make -j"$(nproc)" net
+          make -j"$(nproc)" build ARCH=armv8 COMP=ndk
+          llvm-strip stockfish
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
+          cp stockfish "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libstockfish.so"
+
+      - name: Build lc0 (runs the Maia nets)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          TC="${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          sudo apt-get update -y && sudo apt-get install -y ninja-build python3-pip
+          pip3 install --user meson
+          export PATH="$HOME/.local/bin:$PATH"
+          git clone --depth 1 --branch release/0.31 --recurse-submodules https://github.com/LeelaChessZero/lc0.git
+          git clone --depth 1 --branch 3.4.0 https://gitlab.com/libeigen/eigen.git
+          mkdir -p pc
+          printf 'Name: eigen3\nDescription: Eigen\nVersion: 3.4.0\nCflags: -I%s\n' "$PWD/eigen" > pc/eigen3.pc
+          cat > android.cross <<CROSS
+          [binaries]
+          c = '$TC/aarch64-linux-android26-clang'
+          cpp = '$TC/aarch64-linux-android26-clang++'
+          ar = '$TC/llvm-ar'
+          strip = '$TC/llvm-strip'
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          [built-in options]
+          pkg_config_path = '$PWD/pc'
+          [properties]
+          needs_exe_wrapper = true
+          CROSS
+          sed -i 's/^ *//' android.cross
+          cd lc0
+          meson setup build --cross-file ../android.cross --buildtype release -Db_lto=false \
+            -Dgtest=false -Dblas=true -Deigen=true -Dopenblas=false -Dmkl=false \
+            -Dcudnn=false -Dplain_cuda=false -Dopencl=false -Ddx=false
+          ninja -C build lc0
+          "$TC/llvm-strip" build/lc0
+          cp build/lc0 "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/liblc0.so"
+
+      - name: Download Maia weights (1100-1900)
+        run: |
+          set -e
+          mkdir -p app/src/main/assets/maia
+          for e in 1100 1200 1300 1400 1500 1600 1700 1800 1900; do
+            curl -fL -o app/src/main/assets/maia/maia-$e.pb.gz \
+              "https://github.com/CSSLab/maia-chess/releases/download/v1.0/maia-$e.pb.gz" \
+            || curl -fL -o app/src/main/assets/maia/maia-$e.pb.gz \
+              "https://raw.githubusercontent.com/CSSLab/maia-chess/master/maia_weights/maia-$e.pb.gz"
+          done
+          ls -la app/src/main/assets/maia
+
+      - name: Fetch chess.js (rules engine, bundled offline)
+        run: |
+          npm install chess.js@0.10.3 --prefix /tmp/cj
+          cp /tmp/cj/node_modules/chess.js/chess.js app/src/main/assets/www/chess.js
+
+      - name: Check engines
+        run: ls -la app/src/main/jniLibs/arm64-v8a && file app/src/main/jniLibs/arm64-v8a/*.so
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build APK
+        run: gradle assembleRelease --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EloGrinder-apk
+          path: app/build/outputs/apk/release/*.apk
