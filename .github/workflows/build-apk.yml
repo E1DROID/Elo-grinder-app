@@ -12,12 +12,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Phone-friendly: if you only uploaded EloGrinder.zip (one file) to the repo root, unpack it here
-      - name: Unpack EloGrinder.zip if present
-        run: |
-          if [ -f EloGrinder.zip ]; then unzip -oq EloGrinder.zip -x '.github/*'; echo "Unpacked EloGrinder.zip"; fi
-          ls -la
-
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -144,52 +138,3 @@ jobs:
           fetchlic eigen.txt "https://gitlab.com/libeigen/eigen/-/raw/3.4.0/COPYING.MPL2"
           cp /tmp/cj/node_modules/chess.js/LICENSE "$D/chessjs.txt" 2>/dev/null || echo "BSD 2-Clause licence: https://github.com/jhlywa/chess.js/blob/master/LICENSE" > "$D/chessjs.txt"
           ls -la "$D"
-
-      - name: Verify project files are all uploaded
-        run: |
-          missing=0
-          for f in settings.gradle build.gradle app/build.gradle app/src/main/AndroidManifest.xml \
-                   app/src/main/java/com/elogrinder/MainActivity.java app/src/main/res/mipmap-xxxhdpi/ic_launcher.png \
-                   app/src/main/res/xml/data_extraction_rules.xml app/src/main/assets/www/icons/brilliant.png \
-                   app/src/main/assets/www/index.html app/src/main/assets/www/app.js app/src/main/assets/www/review.js \
-                   app/src/main/assets/www/engine.js app/src/main/assets/www/openings.js app/src/main/assets/www/i18n.js app/src/main/assets/www/i18n2.js \
-                   app/src/main/assets/www/style.css app/src/main/assets/www/chess.js; do
-            if [ ! -f "$f" ]; then echo "MISSING: $f"; missing=1; fi
-          done
-          if [ "$missing" = 1 ]; then echo "Some project files were not uploaded to the repo. Re-upload the full zip contents."; exit 1; fi
-          ls -la app/src/main/jniLibs/arm64-v8a
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.11.1'
-
-      # Optional: add these repository secrets to get a Play-ready signed .aab
-      #   ANDROID_KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD
-      - name: Prepare upload key (if secrets exist)
-        env:
-          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$KS_B64" ]; then
-            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
-            echo "Signing with your upload key"
-          else
-            echo "No signing secrets found: building debug-signed files (installable, but Google Play will reject them)"
-          fi
-
-      - name: Build APK and AAB
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle assembleRelease bundleRelease --no-daemon
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: EloGrinder-apk
-          path: app/build/outputs/apk/release/*.apk
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: EloGrinder-aab-for-Google-Play
-          path: app/build/outputs/bundle/release/*.aab
