@@ -7,21 +7,35 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 75
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      # Phone-friendly: if you only uploaded EloGrinder.zip (one file) to the repo root, unpack it here
+      - name: Unpack EloGrinder.zip if present
+        run: |
+          if [ -f EloGrinder.zip ]; then unzip -oq EloGrinder.zip -x '.github/*'; echo "Unpacked EloGrinder.zip"; fi
+          ls -la
+
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android NDK
-        id: ndk
-        uses: nttld/setup-ndk@v1
-        with:
-          ndk-version: r26d
+      # Android 16 SDK (API 36) and NDK r28+, which builds 16 KB page-size compatible native code by default
+      - name: Install Android SDK 36 and NDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-36" "build-tools;36.0.0"
+          NDK_PATH=""
+          for v in 28.2.13676358 28.1.13356709 28.0.12433566; do
+            if "$SDKM" "ndk;$v"; then NDK_PATH="$ANDROID_HOME/ndk/$v"; break; fi
+          done
+          if [ -z "$NDK_PATH" ]; then echo "Could not install NDK r28+"; exit 1; fi
+          echo "NDK_PATH=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "Using NDK at $NDK_PATH"
 
       # Engines only rebuild when this workflow file changes
       - name: Cache engines
@@ -29,17 +43,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/src/main/jniLibs/arm64-v8a
-          key: engines-${{ hashFiles('.github/workflows/build.yml') }}
+          key: engines-16kb-${{ hashFiles('.github/workflows/build.yml') }}
 
       - name: Build Stockfish (game review engine)
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           set -e
-          export PATH="${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
-          git clone --depth 1 --branch sf_17 https://github.com/official-stockfish/Stockfish.git
+          export PATH="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          git clone --depth 1 --branch sf_19 https://github.com/official-stockfish/Stockfish.git
           cd Stockfish/src
           make -j"$(nproc)" net
-          make -j"$(nproc)" build ARCH=armv8 COMP=ndk
+          make -j"$(nproc)" build ARCH=armv8 COMP=ndk EXTRALDFLAGS="-Wl,-z,max-page-size=16384"
           llvm-strip stockfish
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
           cp stockfish "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libstockfish.so"
@@ -47,11 +61,11 @@ jobs:
       - name: Build lc0 (runs the Maia nets)
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          set -e
-          TC="${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          sudo apt-get update -y && sudo apt-get install -y ninja-build python3-pip
-          pip3 install --user meson
-          export PATH="$HOME/.local/bin:$PATH"
+          set -ex
+          TC="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          sudo apt-get update -y
+          sudo apt-get install -y ninja-build meson python3-pip
+          meson --version
           git clone --depth 1 --branch release/0.31 --recurse-submodules https://github.com/LeelaChessZero/lc0.git
           git clone --depth 1 --branch 3.4.0 https://gitlab.com/libeigen/eigen.git
           mkdir -p pc
@@ -69,17 +83,35 @@ jobs:
           endian = 'little'
           [built-in options]
           pkg_config_path = '$PWD/pc'
+          cpp_args = ['-I$PWD/eigen']
+          c_link_args = ['-Wl,-z,max-page-size=16384']
+          cpp_link_args = ['-Wl,-z,max-page-size=16384']
           [properties]
           needs_exe_wrapper = true
           CROSS
           sed -i 's/^ *//' android.cross
           cd lc0
-          meson setup build --cross-file ../android.cross --buildtype release -Db_lto=false \
-            -Dgtest=false -Dblas=true -Deigen=true -Dopenblas=false -Dmkl=false \
-            -Dcudnn=false -Dplain_cuda=false -Dopencl=false -Ddx=false
+          # only pass meson options that exist in this lc0 version
+          OPTS=""
+          add() { if grep -Eq "option\(['\"]$1['\"]" meson_options.txt; then OPTS="$OPTS -D$1=$2"; else echo "skipping unknown option $1"; fi; }
+          for o in gtest opencl cudnn plain_cuda dx mkl openblas dnnl onednn onnx accelerate embed cutlass; do add $o false; done
+          add blas true
+          add eigen true
+          add eigen_include_dir "$PWD/../eigen"
+          meson setup build --cross-file ../android.cross --buildtype release -Db_lto=false $OPTS || { tail -n 120 build/meson-logs/meson-log.txt; exit 1; }
           ninja -C build lc0
           "$TC/llvm-strip" build/lc0
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
           cp build/lc0 "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/liblc0.so"
+
+      # Google Play rejects native code that is only 4 KB aligned
+      - name: Check 16 KB alignment of the engines
+        run: |
+          for f in app/src/main/jniLibs/arm64-v8a/*.so; do
+            al=$(readelf -lW "$f" | awk '$1=="LOAD"{print $NF}' | sort -u | tr '\n' ' ')
+            echo "$f LOAD alignment: $al"
+            if echo "$al" | grep -qw 0x1000; then echo "ERROR: $f is only 4 KB aligned"; exit 1; fi
+          done
 
       - name: Download Maia weights (1100-1900)
         run: |
@@ -95,20 +127,69 @@ jobs:
 
       - name: Fetch chess.js (rules engine, bundled offline)
         run: |
+          mkdir -p app/src/main/assets/www
           npm install chess.js@0.10.3 --prefix /tmp/cj
           cp /tmp/cj/node_modules/chess.js/chess.js app/src/main/assets/www/chess.js
 
-      - name: Check engines
-        run: ls -la app/src/main/jniLibs/arm64-v8a && file app/src/main/jniLibs/arm64-v8a/*.so
+      # Licence texts shown in the app (Settings > About & legal > Open-source licenses)
+      - name: Bundle open-source licence texts
+        run: |
+          mkdir -p app/src/main/assets/licenses
+          D=app/src/main/assets/licenses
+          fetchlic() { curl -fsSL "$2" -o "$D/$1" || echo "The licence text could not be downloaded during the build. Read it at: $2" > "$D/$1"; }
+          fetchlic stockfish.txt "https://raw.githubusercontent.com/official-stockfish/Stockfish/sf_19/Copying.txt"
+          fetchlic lc0.txt "https://raw.githubusercontent.com/LeelaChessZero/lc0/release/0.31/COPYING"
+          fetchlic maia.txt "https://raw.githubusercontent.com/CSSLab/maia-chess/master/LICENSE"
+          fetchlic openings.txt "https://raw.githubusercontent.com/lichess-org/chess-openings/master/COPYING.txt"
+          fetchlic eigen.txt "https://gitlab.com/libeigen/eigen/-/raw/3.4.0/COPYING.MPL2"
+          cp /tmp/cj/node_modules/chess.js/LICENSE "$D/chessjs.txt" 2>/dev/null || echo "BSD 2-Clause licence: https://github.com/jhlywa/chess.js/blob/master/LICENSE" > "$D/chessjs.txt"
+          ls -la "$D"
+
+      - name: Verify project files are all uploaded
+        run: |
+          missing=0
+          for f in settings.gradle build.gradle app/build.gradle app/src/main/AndroidManifest.xml \
+                   app/src/main/java/com/elogrinder/MainActivity.java app/src/main/res/mipmap-xxxhdpi/ic_launcher.png \
+                   app/src/main/res/xml/data_extraction_rules.xml app/src/main/assets/www/icons/brilliant.png \
+                   app/src/main/assets/www/index.html app/src/main/assets/www/app.js app/src/main/assets/www/review.js \
+                   app/src/main/assets/www/engine.js app/src/main/assets/www/openings.js app/src/main/assets/www/i18n.js app/src/main/assets/www/i18n2.js \
+                   app/src/main/assets/www/style.css app/src/main/assets/www/chess.js; do
+            if [ ! -f "$f" ]; then echo "MISSING: $f"; missing=1; fi
+          done
+          if [ "$missing" = 1 ]; then echo "Some project files were not uploaded to the repo. Re-upload the full zip contents."; exit 1; fi
+          ls -la app/src/main/jniLibs/arm64-v8a
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.11.1'
 
-      - name: Build APK
-        run: gradle assembleRelease --no-daemon
+      # Optional: add these repository secrets to get a Play-ready signed .aab
+      #   ANDROID_KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD
+      - name: Prepare upload key (if secrets exist)
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+            echo "Signing with your upload key"
+          else
+            echo "No signing secrets found: building debug-signed files (installable, but Google Play will reject them)"
+          fi
+
+      - name: Build APK and AAB
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleRelease bundleRelease --no-daemon
 
       - uses: actions/upload-artifact@v4
         with:
           name: EloGrinder-apk
           path: app/build/outputs/apk/release/*.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EloGrinder-aab-for-Google-Play
+          path: app/build/outputs/bundle/release/*.aab
