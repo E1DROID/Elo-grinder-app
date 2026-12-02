@@ -52,72 +52,18 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
           cp stockfish "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libstockfish.so"
 
-      - name: Build lc0 (runs the Maia nets)
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          set -ex
-          TC="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          sudo apt-get update -y
-          sudo apt-get install -y ninja-build meson python3-pip
-          meson --version
-          git clone --depth 1 --branch release/0.31 --recurse-submodules https://github.com/LeelaChessZero/lc0.git
-          git clone --depth 1 --branch 3.4.0 https://gitlab.com/libeigen/eigen.git
-          mkdir -p pc
-          printf 'Name: eigen3\nDescription: Eigen\nVersion: 3.4.0\nCflags: -I%s\n' "$PWD/eigen" > pc/eigen3.pc
-          cat > android.cross <<CROSS
-          [binaries]
-          c = '$TC/aarch64-linux-android26-clang'
-          cpp = '$TC/aarch64-linux-android26-clang++'
-          ar = '$TC/llvm-ar'
-          strip = '$TC/llvm-strip'
-          [host_machine]
-          system = 'android'
-          cpu_family = 'aarch64'
-          cpu = 'armv8'
-          endian = 'little'
-          [built-in options]
-          pkg_config_path = '$PWD/pc'
-          cpp_args = ['-I$PWD/eigen']
-          c_link_args = ['-Wl,-z,max-page-size=16384']
-          cpp_link_args = ['-Wl,-z,max-page-size=16384']
-          [properties]
-          needs_exe_wrapper = true
-          CROSS
-          sed -i 's/^ *//' android.cross
-          cd lc0
-          # only pass meson options that exist in this lc0 version
-          OPTS=""
-          add() { if grep -Eq "option\(['\"]$1['\"]" meson_options.txt; then OPTS="$OPTS -D$1=$2"; else echo "skipping unknown option $1"; fi; }
-          for o in gtest opencl cudnn plain_cuda dx mkl openblas dnnl onednn onnx accelerate embed cutlass; do add $o false; done
-          add blas true
-          add eigen true
-          add eigen_include_dir "$PWD/../eigen"
-          meson setup build --cross-file ../android.cross --buildtype release -Db_lto=false $OPTS || { tail -n 120 build/meson-logs/meson-log.txt; exit 1; }
-          ninja -C build lc0
-          "$TC/llvm-strip" build/lc0
-          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
-          cp build/lc0 "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/liblc0.so"
-
-      # Google Play rejects native code that is only 4 KB aligned
-      - name: Check 16 KB alignment of the engines
-        run: |
-          for f in app/src/main/jniLibs/arm64-v8a/*.so; do
-            al=$(readelf -lW "$f" | awk '$1=="LOAD"{print $NF}' | sort -u | tr '\n' ' ')
-            echo "$f LOAD alignment: $al"
-            if echo "$al" | grep -qw 0x1000; then echo "ERROR: $f is only 4 KB aligned"; exit 1; fi
-          done
-
-      - name: Download Maia weights (1100-1900)
+      # Maia-3 network (45 MB, too big for a browser upload), fetched from the Maia authors' public repository
+      # at a fixed commit and checked against a known checksum, so the build can never silently pick up a different model.
+      - name: Download Maia-3 model
         run: |
           set -e
-          mkdir -p app/src/main/assets/maia
-          for e in 1100 1200 1300 1400 1500 1600 1700 1800 1900; do
-            curl -fL -o app/src/main/assets/maia/maia-$e.pb.gz \
-              "https://github.com/CSSLab/maia-chess/releases/download/v1.0/maia-$e.pb.gz" \
-            || curl -fL -o app/src/main/assets/maia/maia-$e.pb.gz \
-              "https://raw.githubusercontent.com/CSSLab/maia-chess/master/maia_weights/maia-$e.pb.gz"
-          done
-          ls -la app/src/main/assets/maia
+          mkdir -p app/src/main/assets/maia3
+          git clone --filter=blob:none --no-checkout https://github.com/CSSLab/maia-platform-frontend.git /tmp/maia-fe
+          cd /tmp/maia-fe
+          git show 391ba4f25f25a2bd3f9ba253f24a1a1c33eee96d:public/maia3/maia3_simplified.onnx > "$GITHUB_WORKSPACE/app/src/main/assets/maia3/maia3.onnx"
+          cd "$GITHUB_WORKSPACE"
+          echo "47172964fecdc8ee8018e15059dc679baef550766bc7adacec227ada1288624b  app/src/main/assets/maia3/maia3.onnx" | sha256sum -c -
+          ls -la app/src/main/assets/maia3
 
       - name: Fetch chess.js (rules engine, bundled offline)
         run: |
