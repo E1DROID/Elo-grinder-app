@@ -24,16 +24,6 @@ Maia-3 is a neural network that predicts the move a human of a given rating woul
 
 Stockfish and the Maia-3 model are used **unmodified**. Stockfish is compiled as-is with the Android NDK (r28 or newer); the only additions are linker settings, for example `-Wl,-z,max-page-size=16384` for 16 KB page-size compatibility. The Maia-3 file is downloaded unchanged at build time from a fixed commit and checked against a SHA-256 checksum. Every one of these steps is visible in [`.github/workflows/build.yml`](.github/workflows/build.yml).
 
-## How the app is built
-
-The workflow in [`.github/workflows/build.yml`](.github/workflows/build.yml) does the following on GitHub Actions:
-
-1. Clones Stockfish at tag `sf_19` and builds it for 64-bit ARM Android (`make build ARCH=armv8 COMP=ndk`).
-2. Downloads the Maia-3 model (about 45 MB) from the fixed commit and verifies its checksum.
-3. Bundles the licence texts, builds the APK and the signed AAB, and checks that every native library is 16 KB aligned.
-
-Anyone can reproduce the result by running these same commands.
-
 ## Getting the source code
 
 The links in the table above point to the exact upstream source of each program. If you received the app and want the corresponding source for the GPL and AGPL programs in another way, email **brillianttrainer11@gmail.com** and it will be provided to you. This offer is valid for at least three years after the version you received was released.
