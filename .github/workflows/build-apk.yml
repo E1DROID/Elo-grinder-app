@@ -71,16 +71,4 @@ jobs:
           npm install chess.js@0.10.3 --prefix /tmp/cj
           cp /tmp/cj/node_modules/chess.js/chess.js app/src/main/assets/www/chess.js
 
-      # Licence texts shown in the app (Settings > About & legal > Open-source licenses)
-      - name: Bundle open-source licence texts
-        run: |
-          mkdir -p app/src/main/assets/licenses
-          D=app/src/main/assets/licenses
-          fetchlic() { curl -fsSL "$2" -o "$D/$1" || echo "The licence text could not be downloaded during the build. Read it at: $2" > "$D/$1"; }
-          fetchlic stockfish.txt "https://raw.githubusercontent.com/official-stockfish/Stockfish/sf_19/Copying.txt"
-          fetchlic lc0.txt "https://raw.githubusercontent.com/LeelaChessZero/lc0/release/0.31/COPYING"
-          fetchlic maia.txt "https://raw.githubusercontent.com/CSSLab/maia-chess/master/LICENSE"
-          fetchlic openings.txt "https://raw.githubusercontent.com/lichess-org/chess-openings/master/COPYING.txt"
-          fetchlic eigen.txt "https://gitlab.com/libeigen/eigen/-/raw/3.4.0/COPYING.MPL2"
-          cp /tmp/cj/node_modules/chess.js/LICENSE "$D/chessjs.txt" 2>/dev/null || echo "BSD 2-Clause licence: https://github.com/jhlywa/chess.js/blob/master/LICENSE" > "$D/chessjs.txt"
-          ls -la "$D"
+      
